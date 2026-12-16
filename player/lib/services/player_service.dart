@@ -16,9 +16,12 @@ import 'playback_state.dart' as playback;
 import 'shuffle_order.dart';
 
 class PlayerService extends ChangeNotifier {
-  PlayerService() : player = _createPlayer();
+  PlayerService();
 
-  final AudioPlayer player;
+  /// 実機では init() 初回アクセス時に生成する。テスト環境（init しない
+  /// AppState 単体テスト等）では生成されないよう遅延生成にしている。
+  /// media_kit must be registered before AudioPlayer is constructed.
+  late final AudioPlayer player = _createPlayer();
 
   /// media_kit must be registered before AudioPlayer is constructed.
   static AudioPlayer _createPlayer() {
@@ -746,7 +749,9 @@ class PlayerService extends ChangeNotifier {
       _persistPlaybackStateSync();
     }
     unawaited(_mediaSession?.deactivate());
-    unawaited(player.dispose());
+    if (_initialized) {
+      unawaited(player.dispose());
+    }
     super.dispose();
   }
 

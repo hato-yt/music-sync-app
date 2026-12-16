@@ -20,9 +20,18 @@ import '../sync/sync_repository.dart';
 import '../services/windows_integration.dart';
 
 class AppState extends ChangeNotifier {
-  AppState(this._configStore);
+  /// [isKeeper] / [fetchState] はテスト等で実行プラットフォームと異なる条件で
+  /// 動かす場合の注入用。未指定なら実行環境から判定・生成する。
+  AppState(
+    this._configStore, {
+    bool? isKeeper,
+    FetchStateStore? fetchState,
+  })  : _isKeeperOverride = isKeeper,
+        _fetchStateOverride = fetchState;
 
   final ConfigStore _configStore;
+  final bool? _isKeeperOverride;
+  final FetchStateStore? _fetchStateOverride;
   final PlayerService player = PlayerService();
   final math.Random _random = math.Random();
   bool _playbackRestoredOnce = false;
@@ -95,7 +104,7 @@ class AppState extends ChangeNotifier {
       repository: _repository!,
       config: config,
     );
-    _fetchState = FetchStateStore(_configStore.directory);
+    _fetchState = _fetchStateOverride ?? FetchStateStore(_configStore.directory);
     await _fetchState!.load();
     _baselineOpIds = null;
     await _repository!.ensureStructure();
@@ -173,7 +182,7 @@ class AppState extends ChangeNotifier {
   }
 
   /// PC（保管役でない = Android）でのみ true。
-  bool get _isKeeper => !Platform.isAndroid;
+  late final bool _isKeeper = _isKeeperOverride ?? !Platform.isAndroid;
 
   /// 端末内の取得状態と共有保存状態を突き合わせる（spec §8.3/§8.4）。
   Future<void> _applyFetchRules(

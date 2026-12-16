@@ -68,14 +68,17 @@ void main() {
       );
 
       // Bの保存操作（state）がAへ伝播し、Aから見た共有保存状態も保存済みになる。
-      final aStateFile =
-          File('${rootB.path}/state/J3KG7H4-AND0001-CCCCCCC-DDDDDDD.json');
-      final opArrived = await _waitFor(
-          () => aStateFile.existsSync(), const Duration(seconds: 30));
-      expect(opArrived, isTrue, reason: 'BのstateがAへ伝播すること');
-      final snapA2 = await repoA.loadSnapshot();
-      expect(snapA2.sharedSaved[video], isTrue,
-          reason: '共有保存状態（全端末の最新操作）が保存済みになること');
+      // stateファイルは累積履歴のため、Aが最新の保存操作を受け取った時点で
+      // 共有保存状態が保存済みに反転することを待つ。
+      final sharedAtA = await _waitFor(
+        () async {
+          final snapshot = await repoA.loadSnapshot();
+          return snapshot.sharedSaved[video] == true;
+        },
+        const Duration(seconds: 30),
+      );
+      expect(sharedAtA, isTrue,
+          reason: 'Bの保存操作がAへ伝播し、Aから見た共有保存状態が保存済みになること');
     } finally {
       // 取消操作を追記して例外を外す。Bのローカル音声は除外中のため削除が
       // 伝播しない（＝保管コピーを守る性質）ので、直接掃除する。
@@ -269,6 +272,52 @@ void main() {
         isTrue,
         reason: '除外後に削除したBのローカルコピー削除はAへ伝播しない',
       );
+    } finally {
+      await _cleanupTrack(rootA, rootB, repoA, repoB, video, created);
+    }
+  });
+
+  test('監査ケース5続き: 取消→ローカル削除→再保存でPC保管コピーから再取得できる',
+      () async {
+    const video = 'refetch0001';
+    final created = <File>[];
+    try {
+      await _seedTrackOnA(rootA, video);
+      created.addAll(_trackFiles(rootA, video));
+      await repoA.regenerateStignore(const [], isKeeper: true);
+
+      // 1) Bが保存して音声を取得
+      await repoB.setSaved(video, true);
+      await repoB.regenerateStignore([video], isKeeper: false);
+      expect(
+        await _waitFor(() =>
+            File('${rootB.path}/audio/$video.m4a').existsSync(),
+            const Duration(seconds: 30)),
+        isTrue,
+      );
+
+      // 2) Bが保存取消: 例外を外し、反映猶予後にローカル削除
+      await repoB.setSaved(video, false);
+      await repoB.regenerateStignore(const [], isKeeper: false);
+      await Future<void>.delayed(const Duration(seconds: 10));
+      final bAudio = File('${rootB.path}/audio/$video.m4a');
+      if (bAudio.existsSync()) {
+        await bAudio.delete();
+      }
+      expect(File('${rootA.path}/audio/$video.m4a').existsSync(), isTrue,
+          reason: 'A（保管役）の音声マスターは無傷');
+
+      // 3) 再保存 → PCの保管コピーから再び取得できる
+      //    （旧和集合モデルの「孤児失速」: 誰も追跡しない音声は再保存しても
+      //    供給されなかった問題が、保管役モデルで構造的に解消されることを実証）
+      await repoB.setSaved(video, true);
+      await repoB.regenerateStignore([video], isKeeper: false);
+      final refetched = await _waitFor(
+        () => File('${rootB.path}/audio/$video.m4a').existsSync(),
+        const Duration(seconds: 30),
+      );
+      expect(refetched, isTrue,
+          reason: '再保存でPCの保管コピーから再取得できること');
     } finally {
       await _cleanupTrack(rootA, rootB, repoA, repoB, video, created);
     }
