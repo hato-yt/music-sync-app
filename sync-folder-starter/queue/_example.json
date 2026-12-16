@@ -1,0 +1,13 @@
+{
+  "request_id": "KQ7XG2D-1769456789012-3fa9",
+  "type": "track",
+  "source_url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+  "target_id": "dQw4w9WgXcQ",
+  "requested_by": "Android-Phone",
+  "requested_at": "2026-11-30T18:20:00+09:00",
+  "status": "requested",
+  "processed_by": null,
+  "processed_at": null,
+  "error": null,
+  "retry_count": 0
+}

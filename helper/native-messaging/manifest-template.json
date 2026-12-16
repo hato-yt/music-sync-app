@@ -1,0 +1,9 @@
+{
+  "name": "com.appname.helper",
+  "description": "AppName PCヘルパー（YouTube音源のDL・M4A変換・同期フォルダ書き込み）",
+  "type": "stdio",
+  "path": "___HOST_LAUNCHER_PATH___",
+  "allowed_origins": [
+    "chrome-extension://___EXTENSION_ID___/"
+  ]
+}

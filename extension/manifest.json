@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "AppName Music Sync",
+  "version": "0.1.0",
+  "description": "YouTubeの動画をPCヘルパー（Native Messaging）経由で同期フォルダへ取り込みます。個人利用限定。",
+  "permissions": [
+    "nativeMessaging",
+    "activeTab"
+  ],
+  "action": {
+    "default_title": "AppName（YouTube取り込み）",
+    "default_popup": "popup.html"
+  },
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAyqUrHsRMH5HwHOSeLjo5hMDtGGj2ZUhhD1XKvZV1k9x4bNK0i2eZlVpTiehjJmWeetotuDQWU8vz8vKJllxTtw1qkmc/Cju2ugQvLtM95ZreKeGY4sqv4QS9Rz+4MdY4sfG3gHebwa0ndkIzj3R5/2888TFZr0+5Hlzx9qjbRj54KJ25Lg6JEz7ImwSBkh801/w3HqMeB54qb4feTL03qwpXQtNo0uq7ciQNq1C5HRlO9mGq6/cl9huSqFGqbYkLJHr6VviUrzbFbkqEWZFRRlfMMuRUygEJ55tZPq9X00rQ6ufmfbiatOPiKLb4NudeqfUmazjgroVvU9nBhnWGQwIDAQAB"
+}

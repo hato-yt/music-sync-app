@@ -1,0 +1,71 @@
+# Secrets and local configuration
+.env
+.env.*
+!.env.example
+*.local.json
+config.json
+config.yaml
+config.yml
+!config.example.json
+!config.example.yaml
+!config.example.yml
+
+# Downloaded audio and personal sync data
+*.m4a
+*.mp3
+*.opus
+*.webm
+/audio/
+/thumbs/
+/tracks/
+/playlists/
+/state/
+/queue/
+.stignore
+.stfolder/
+.stversions/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+dist/
+build/
+*.egg-info/
+
+# Flutter / Dart / Android
+.dart_tool/
+.packages
+.pub-cache/
+.pub/
+player/build/
+player/android/.gradle/
+player/android/local.properties
+player/android/key.properties
+*.keystore
+*.jks
+
+# Release artifacts (attach to GitHub Releases; do not commit)
+*.apk
+*.aab
+*.apks
+*.exe
+/release/
+/releases/
+
+# Node / extension tooling
+node_modules/
+
+# Editors and OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.tmp
+*.part
+*.log
+
+# Native Messaging generated per machine (register-host.bat creates these)
+helper/native-messaging/com.appname.helper.json
+helper/native-messaging/helper-python.txt

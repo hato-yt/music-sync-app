@@ -1,0 +1,15 @@
+{
+  "device_id": "KQ7XG2D-RTF7YB2-LMXK3QZ-AB7CD34-EF5GH67-IJ2KLM5-NOPQRS4",
+  "device_name": "Android-Phone",
+  "operations": [
+    {
+      "op_id": "KQ7XG2D-1769456789012-3fa9",
+      "track_id": "dQw4w9WgXcQ",
+      "saved": true,
+      "updated_at": "2026-11-30T18:30:00+09:00"
+    }
+  ],
+  "app": "AppName",
+  "app_version": "0.1.0",
+  "updated_at": "2026-11-30T18:30:00+09:00"
+}

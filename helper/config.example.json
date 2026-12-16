@@ -1,0 +1,6 @@
+{
+  "sync_folder": "D:\\Syncthing\\music-sync",
+  "device_id": "（SyncthingデバイスID。state/<device_id>.json のファイル名に使用）",
+  "device_name": "PC-Desktop",
+  "ffmpeg_path": null
+}
