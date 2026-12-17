@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
@@ -18,6 +20,7 @@ class _SearchPageState extends State<SearchPage> {
   final _url = TextEditingController();
   List<SearchResult> _results = const [];
   bool _searching = false;
+  bool _enginePrepared = false;
   String? _error;
 
   @override
@@ -48,7 +51,10 @@ class _SearchPageState extends State<SearchPage> {
       }
     } finally {
       if (mounted) {
-        setState(() => _searching = false);
+        setState(() {
+          _searching = false;
+          _enginePrepared = true;
+        });
       }
     }
   }
@@ -122,6 +128,21 @@ class _SearchPageState extends State<SearchPage> {
             ),
           ),
         ),
+        if (_searching) ...[
+          const SizedBox(height: 12),
+          Card(
+            color: Theme.of(context).colorScheme.secondaryContainer,
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Text(
+                Platform.isAndroid && !_enginePrepared
+                    ? '内蔵エンジンを準備しています。初回のみ数分かかる場合があります…'
+                    : '検索中…',
+                style: Theme.of(context).textTheme.bodyMedium,
+              ),
+            ),
+          ),
+        ],
         if (state.downloading) ...[
           const SizedBox(height: 12),
           Card(

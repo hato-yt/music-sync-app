@@ -172,7 +172,14 @@ class DownloadService {
         releaseGroupId: match?.releaseGroupId,
       );
       if (cover == null) {
-        throw DownloadException('ジャケット画像を取得できませんでした');
+        // ジャケット取得失敗で曲自体を失うのは過剰なため、サムネ無しで続行する。
+        // track JSON の thumbnail_url にはYouTubeサムネが入るためUI表示は保たれる。
+        onProgress?.call(
+          const DownloadProgress(
+            stage: 'coverart',
+            message: 'ジャケット画像を取得できず（なしで続行します）',
+          ),
+        );
       }
 
       onProgress?.call(
@@ -227,15 +234,17 @@ class DownloadService {
       if (!audioExisted) {
         writtenFiles.add(audioFile);
       }
-      if (!thumbExisted) {
+      if (cover != null && !thumbExisted) {
         writtenFiles.add(thumbFile);
       }
       await atomicCopyFile(downloaded, audioFile);
-      await atomicWriteBytes(thumbFile, cover.bytes);
+      if (cover != null) {
+        await atomicWriteBytes(thumbFile, cover.bytes);
+      }
       if (!await audioFile.exists() || await audioFile.length() == 0) {
         throw DownloadException('audioファイルの書き込みを確認できませんでした');
       }
-      if (!await thumbFile.exists()) {
+      if (cover != null && !await thumbFile.exists()) {
         throw DownloadException('thumbsファイルの書き込みを確認できませんでした');
       }
       await atomicWriteString(

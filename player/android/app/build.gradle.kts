@@ -37,6 +37,21 @@ android {
             // TODO: Add your own signing config for the release build.
             // Signing with the debug keys for now, so `flutter run --release` works.
             signingConfig = signingConfigs.getByName("debug")
+            // AGP 9 turns R8 shrinking/obfuscation ON by default for release
+            // builds. youtubedl-android ships no consumer keep rules, and R8's
+            // optimization breaks commons-compress's ExtraFieldUtils.<clinit>
+            // ("class AsiExtraField is not a concrete class" ->
+            // ExceptionInInitializerError -> app crash on first engine init:
+            // search / yt-dlp update / on-device download). Keep this app
+            // unshrunk: the DEX size win is negligible at ~64MB APKs.
+            isMinifyEnabled = false
+            isShrinkResources = false
+            // Keep rules are inert while minification is off, but protect the
+            // reflective engine libs if shrinking is ever re-enabled.
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
         }
     }
 

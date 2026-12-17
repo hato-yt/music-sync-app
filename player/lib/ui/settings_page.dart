@@ -10,6 +10,7 @@ import 'package:ytdlp_flutter/ytdlp_flutter.dart';
 
 import '../core/app_config.dart';
 import '../core/app_info.dart';
+import '../core/exceptions.dart';
 import '../state/app_state.dart';
 import 'common.dart';
 
@@ -124,8 +125,14 @@ class _SettingsPageState extends State<SettingsPage> {
   Future<void> _updateYtdlp() async {
     setState(() => _updatingYtdlp = true);
     try {
-      await Ytdlp.init();
-      final result = await Ytdlp.update();
+      // Ytdlp.update() は内部でエンジン初期化(ensureInit)を行うため、
+      // 先に Ytdlp.init() を呼ぶと GitHub API確認とダウンロードが二重に走る。
+      final result = await Ytdlp.update().timeout(
+        const Duration(minutes: 5),
+        onTimeout: () => throw AppException(
+          'yt-dlp更新がタイムアウトしました。通信状況を確認してください',
+        ),
+      );
       if (mounted) {
         showMessage(context, 'yt-dlp更新: $result');
       }
@@ -138,6 +145,28 @@ class _SettingsPageState extends State<SettingsPage> {
         setState(() => _updatingYtdlp = false);
       }
     }
+  }
+
+  Future<void> _ensureNotificationPermission() async {
+    if (!Platform.isAndroid) {
+      return;
+    }
+    final status = await Permission.notification.request();
+    if (!mounted) {
+      return;
+    }
+    if (status.isGranted) {
+      showMessage(context, '通知が許可されました。再生中にメディアコントロールが表示されます');
+      return;
+    }
+    // サイドロードアプリは権限ダイアログが抑制される(OSの「制限された設定」)場合が
+    // あるため、拒否された場合はシステム設定を開いて手動許可へ誘導する。
+    showMessage(
+      context,
+      '通知が許可されていません。開いた設定で MusicSync の通知を許可してください'
+      '（Android 13以降はメディアコントロール表示に通知権限が必要です）',
+    );
+    await openAppSettings();
   }
 
   @override
@@ -333,6 +362,35 @@ class _SettingsPageState extends State<SettingsPage> {
             ),
           ),
         ),
+        if (Platform.isAndroid) ...[
+          const SizedBox(height: 16),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    'メディアコントロール',
+                    style: Theme.of(context).textTheme.titleLarge,
+                  ),
+                  const SizedBox(height: 8),
+                  const Text(
+                    'Android 13以降は通知権限の許可が必要です。許可すると再生中の曲情報が'
+                    '通知・ロック画面・クイック設定のメディアコントロールに表示され、'
+                    'ヘッドセットの再生ボタンでも操作できます。',
+                  ),
+                  const SizedBox(height: 12),
+                  OutlinedButton.icon(
+                    onPressed: _ensureNotificationPermission,
+                    icon: const Icon(Icons.notifications_active_outlined),
+                    label: const Text('通知の許可状態を確認'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
         const SizedBox(height: 16),
         Card(
           child: Padding(

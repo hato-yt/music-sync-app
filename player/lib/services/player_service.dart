@@ -7,6 +7,7 @@ import 'package:just_audio/just_audio.dart';
 import 'package:just_audio_background/just_audio_background.dart';
 import 'package:just_audio_media_kit/just_audio_media_kit.dart';
 import 'package:path/path.dart' as p;
+import 'package:permission_handler/permission_handler.dart';
 
 import '../core/app_info.dart';
 import '../core/json_io.dart';
@@ -36,6 +37,7 @@ class PlayerService extends ChangeNotifier {
   String _syncFolder = '';
   String? _lastError;
   bool _initialized = false;
+  bool _notificationPermissionRequested = false;
   bool _shuffle = false;
   LoopMode _loopMode = LoopMode.off;
   bool _reloadingQueue = false;
@@ -143,6 +145,7 @@ class PlayerService extends ChangeNotifier {
     bool? shuffle,
   }) async {
     await init();
+    unawaited(_ensureNotificationPermissionOnce());
     _syncFolder = syncFolder;
     if (tracks.isEmpty) {
       return;
@@ -179,6 +182,21 @@ class PlayerService extends ChangeNotifier {
     unawaited(_persistPlaybackState());
     if (autoplay) {
       unawaited(player.play());
+    }
+  }
+
+  /// Android 13以降でメディアコントロール(通知・ロック画面・クイック設定)を表示
+  /// するには通知権限が必要。初回再生時に一度だけシステムダイアログを出す。
+  /// 拒否された場合も再生は続行し、設定画面から再度許可できる。
+  Future<void> _ensureNotificationPermissionOnce() async {
+    if (!Platform.isAndroid || _notificationPermissionRequested) {
+      return;
+    }
+    _notificationPermissionRequested = true;
+    try {
+      await Permission.notification.request();
+    } on Object {
+      // 権限要求の失敗は再生を止めない。
     }
   }
 

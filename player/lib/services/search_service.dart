@@ -45,6 +45,14 @@ class SearchService {
       final raw = await _androidChannel.invokeMethod<List<dynamic>>(
         'search',
         {'query': query, 'limit': limit},
+      ).timeout(
+        // 初回は内蔵エンジン(Python/FFmpeg)の展開に数分かかる場合がある。
+        // タイムアウト後もネイティブ側は処理を続けるため、再検索時に
+        // 同じエンジンで処理される。
+        const Duration(minutes: 5),
+        onTimeout: () => throw SearchException(
+          '検索がタイムアウトしました。初回はエンジン準備に時間がかかります。しばらく待ってから再試行してください',
+        ),
       );
       if (raw == null) {
         return const [];
@@ -56,6 +64,10 @@ class SearchService {
     } on PlatformException catch (error) {
       throw SearchException(
         'Android内蔵yt-dlpで検索できませんでした: ${error.message ?? error.code}',
+      );
+    } on TimeoutException {
+      throw SearchException(
+        '検索がタイムアウトしました。初回はエンジン準備に時間がかかります。しばらく待ってから再試行してください',
       );
     } on MissingPluginException {
       throw SearchException('Android検索プラグインが読み込まれていません');
