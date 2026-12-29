@@ -95,15 +95,17 @@ class PlaylistDetailPage extends StatelessWidget {
               ),
             ),
           Expanded(
+            // ドラッグ中に曲順が同期されたら、古い行番号での移動を取り消す。
+            key: ValueKey(playlist.trackIds.join(',')),
             child: playlist.trackIds.isEmpty
                 ? const Center(child: Text('曲がありません。メニューから追加できます'))
                 : ReorderableListView.builder(
+                    key: PageStorageKey(playlist.playlistId),
                     padding: const EdgeInsets.fromLTRB(8, 8, 8, 120),
                     itemCount: playlist.trackIds.length,
-                    onReorder: (oldIndex, newIndex) => state.reorderPlaylist(
-                      playlist,
-                      oldIndex,
-                      newIndex,
+                    onReorder: (oldIndex, newIndex) => _editTracks(
+                      context,
+                      () => state.reorderPlaylist(playlist, oldIndex, newIndex),
                     ),
                     itemBuilder: (context, index) {
                       final id = playlist.trackIds[index];
@@ -154,9 +156,12 @@ class PlaylistDetailPage extends StatelessWidget {
                                 ),
                               IconButton(
                                 tooltip: '削除',
-                                onPressed: () => state.removeTrackFromPlaylist(
-                                  playlist,
-                                  id,
+                                onPressed: () => _editTracks(
+                                  context,
+                                  () => state.removeTrackFromPlaylist(
+                                    playlist,
+                                    id,
+                                  ),
                                 ),
                                 icon: const Icon(Icons.remove_circle_outline),
                               ),
@@ -177,6 +182,19 @@ class PlaylistDetailPage extends StatelessWidget {
       // プレイリスト詳細画面でも再生バーを表示する（曲未再生時はバー側で非表示）
       bottomNavigationBar: const NowPlayingBar(),
     );
+  }
+
+  Future<void> _editTracks(
+    BuildContext context,
+    Future<void> Function() edit,
+  ) async {
+    try {
+      await edit();
+    } on Object catch (error) {
+      if (context.mounted) {
+        showError(context, error);
+      }
+    }
   }
 
   Future<void> _play(
@@ -366,13 +384,9 @@ class PlaylistDetailPage extends StatelessWidget {
       return;
     }
     try {
-      var current = playlist;
-      for (final id in result) {
-        await state.addTrackToPlaylist(current, id);
-        current = state.snapshot?.playlistsById[playlist.playlistId] ?? current;
-      }
+      final added = await state.addTracksToPlaylist(playlist, result);
       if (context.mounted) {
-        showMessage(context, '${result.length}曲を追加しました');
+        showMessage(context, added == 0 ? 'すでに追加されています' : '$added曲を追加しました');
       }
     } on Object catch (error) {
       if (context.mounted) {

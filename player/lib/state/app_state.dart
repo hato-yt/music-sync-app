@@ -16,6 +16,8 @@ import '../services/fetch_state.dart';
 import '../services/playback_state.dart';
 import '../services/player_service.dart';
 import '../services/search_service.dart';
+import '../services/syncthing_verifier.dart';
+import '../sync/stignore.dart';
 import '../sync/sync_repository.dart';
 import '../services/windows_integration.dart';
 
@@ -26,12 +28,14 @@ class AppState extends ChangeNotifier {
     this._configStore, {
     bool? isKeeper,
     FetchStateStore? fetchState,
+    this._verifier = const SyncthingVerifier(),
   })  : _isKeeperOverride = isKeeper,
         _fetchStateOverride = fetchState;
 
   final ConfigStore _configStore;
   final bool? _isKeeperOverride;
   final FetchStateStore? _fetchStateOverride;
+  final SyncthingVerifier _verifier;
   final PlayerService player = PlayerService();
   final math.Random _random = math.Random();
   bool _playbackRestoredOnce = false;
@@ -47,6 +51,7 @@ class AppState extends ChangeNotifier {
   /// 起動中セッションの基準（spec §8.3）。null は未確定。
   Set<String>? _baselineOpIds;
   Timer? _refreshTimer;
+  bool _polling = false;
   StreamSubscription<List<SharedMediaFile>>? _shareSubscription;
 
   bool _loading = true;
@@ -75,7 +80,7 @@ class AppState extends ChangeNotifier {
       if (config != null) {
         _config = config;
         if (config.isComplete) {
-          await _activateConfig(config);
+          await withFileLock(_configStore.file, () => _activateConfig(config));
           await _restorePlaybackOnce();
         }
       }
@@ -98,6 +103,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> _activateConfig(AppConfig config) async {
+    _snapshot = null;
     _repository = SyncRepository(config);
     _searchService = SearchService(config);
     _downloadService = DownloadService(
@@ -105,11 +111,11 @@ class AppState extends ChangeNotifier {
       config: config,
     );
     _fetchState = _fetchStateOverride ?? FetchStateStore(_configStore.directory);
-    await _fetchState!.load();
+    await _fetchState!.load(syncFolder: config.syncFolder);
     _baselineOpIds = null;
     await _repository!.ensureStructure();
     _startRefreshTimer();
-    await refresh(silent: true);
+    await _refresh(silent: true);
   }
 
   Future<void> _restorePlaybackOnce() async {
@@ -134,7 +140,10 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  Future<void> saveConfig(AppConfig config) async {
+  Future<void> saveConfig(AppConfig config) =>
+      withFileLock(_configStore.file, () => _saveConfig(config));
+
+  Future<void> _saveConfig(AppConfig config) async {
     config.validate();
     final folder = Directory(config.syncFolder);
     if (!await folder.exists()) {
@@ -150,13 +159,22 @@ class AppState extends ChangeNotifier {
   void _startRefreshTimer() {
     _refreshTimer?.cancel();
     final seconds = _config?.pollIntervalSec ?? 5;
-    _refreshTimer = Timer.periodic(
-      Duration(seconds: seconds),
-      (_) => unawaited(refresh(silent: true)),
-    );
+    _refreshTimer = Timer.periodic(Duration(seconds: seconds), (_) async {
+      if (_polling) return;
+      _polling = true;
+      try {
+        await refresh(silent: true);
+      } finally {
+        _polling = false;
+      }
+    });
   }
 
-  Future<void> refresh({bool silent = false}) async {
+  // 自動再読込とタップで古い取得状態を書き戻さないよう、端末設定ごとに直列化する。
+  Future<void> refresh({bool silent = false}) =>
+      withFileLock(_configStore.file, () => _refresh(silent: silent));
+
+  Future<void> _refresh({required bool silent}) async {
     final repository = _repository;
     if (repository == null) {
       return;
@@ -167,8 +185,9 @@ class AppState extends ChangeNotifier {
     }
     try {
       final snapshot = await repository.loadSnapshot();
-      await _applyFetchRules(repository, snapshot);
+      final previous = _snapshot;
       _snapshot = snapshot;
+      await _applyFetchRules(repository, snapshot, previous);
       _error = null;
       for (final warning in snapshot.warnings) {
         _addLog(warning);
@@ -181,13 +200,14 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  /// PC（保管役でない = Android）でのみ true。
+  /// 音声を保管するPCでは true。
   late final bool _isKeeper = _isKeeperOverride ?? !Platform.isAndroid;
 
   /// 端末内の取得状態と共有保存状態を突き合わせる（spec §8.3/§8.4）。
   Future<void> _applyFetchRules(
     SyncRepository repository,
     LibrarySnapshot snapshot,
+    LibrarySnapshot? previous,
   ) async {
     if (_isKeeper) {
       // PC は音声マスターの保管役: 音声を既定除外せず、保存取消でも削除しない。
@@ -199,17 +219,24 @@ class AppState extends ChangeNotifier {
       return;
     }
 
-    // 1) 保存取消が伝播した取得対象は例外から外し、削除を予約する。
-    for (final videoId in fetch.fetchTargets.toList()) {
-      if (snapshot.sharedSaved[videoId] != true) {
-        await fetch.removeFetchTarget(videoId);
-        if (snapshot.localAudioIds.contains(videoId)) {
-          await fetch.scheduleDelete(videoId);
-        }
+    final complete =
+        snapshot.historyComplete && fetch.hasKnownHistory(snapshot.states);
+    if (!complete) {
+      // 他端末の履歴が欠けると、過去の取消だけが見えることがある。
+      if (snapshot.historyComplete) {
+        snapshot.warnings.add('以前の保存履歴が見つからないため、音声の削除を保留しました');
       }
+      for (final id in {...fetch.fetchTargets, ...fetch.manualPending}) {
+        if (previous?.sharedSaved[id] != false) snapshot.sharedSaved[id] = true;
+      }
+      return;
+    }
+    await fetch.rememberHistory(snapshot.states);
+    for (final id in fetch.pendingDeletes.keys) {
+      if (snapshot.sharedSaved[id] == true) await fetch.addFetchTarget(id);
     }
 
-    // 2) 基準確定、または基準後に届いた保存操作の自動取得。
+    // 基準確定、または基準後に届いた保存操作の自動取得。
     final baseline = _baselineOpIds;
     if (baseline == null) {
       _baselineOpIds = {...snapshot.opIds};
@@ -243,25 +270,78 @@ class AppState extends ChangeNotifier {
       baseline.addAll(snapshot.opIds);
     }
 
-    // 3) 音声が届いた手動取得待ちを解消する。
+    // 音声が届いた手動取得待ちを解消する。
     for (final videoId in fetch.manualPending.toList()) {
       if (snapshot.localAudioIds.contains(videoId)) {
         await fetch.clearManualPending(videoId);
       }
     }
 
-    // 4) 除外反映の猶予を過ぎた削除予約を実行する（spec §8.4-3）。
-    for (final videoId in await fetch.takeDueDeletes()) {
-      if (snapshot.sharedSaved[videoId] != true) {
-        await deleteIfExists(repository.audioFile(videoId));
-        _addLog('保存取消を反映確認できたため音声を削除しました: $videoId');
-      }
-    }
-
+    final targets = fetch.fetchTargets;
+    final cancelled = {
+      ...targets,
+      ...fetch.manualPending,
+    }.where((id) => snapshot.sharedSaved[id] == false).toSet();
+    // 書き込みや読み戻しに失敗した場合は予約せず、次回も更新を試みる。
     await repository.regenerateStignore(
-      fetch.fetchTargets,
+      targets.difference(cancelled),
       isKeeper: false,
     );
+    for (final id in cancelled) {
+      if (snapshot.localAudioIds.contains(id)) {
+        await fetch.scheduleDelete(id);
+      } else {
+        await fetch.removeFetchTarget(id);
+      }
+    }
+    await _deleteConfirmedCopies(repository, snapshot, fetch);
+  }
+
+  Future<void> _deleteConfirmedCopies(
+    SyncRepository repository,
+    LibrarySnapshot snapshot,
+    FetchStateStore fetch,
+  ) async {
+    final sizes = <String, int>{};
+    final modified = <String, DateTime>{};
+    for (final id in fetch.dueDeletes()) {
+      if (snapshot.sharedSaved[id] != false) continue;
+      final file = repository.audioFile(id);
+      final stat = await file.stat();
+      if (stat.type == FileSystemEntityType.notFound) {
+        await fetch.finishDelete(id);
+      } else if (stat.type == FileSystemEntityType.file) {
+        sizes[id] = stat.size;
+        modified[id] = stat.modified;
+      }
+    }
+    if (sizes.isEmpty) return;
+    final confirmed = await _verifier.confirmed(repository.config, sizes);
+    if (confirmed.isEmpty) return;
+
+    // Syncthing の応答を待つ間の再保存・同期・手動編集も確認する。
+    final history = await repository.readHistory(snapshot.warnings);
+    if (!history.complete || !fetch.hasKnownHistory(history.states)) return;
+    final latest = SyncRepository.sharedSavedState(history.states);
+    for (final id in confirmed) {
+      if (!sizes.containsKey(id) || latest[id] != false) continue;
+      final file = repository.audioFile(id);
+      final stat = file.statSync();
+      if (stat.type != FileSystemEntityType.file ||
+          stat.size != sizes[id] ||
+          stat.modified != modified[id] ||
+          !excludesAudio(
+            repository.stignoreFile.readAsStringSync(),
+            id,
+            fetch.fetchTargets,
+          )) {
+        continue;
+      }
+      file.deleteSync();
+      snapshot.localAudioIds.remove(id);
+      await fetch.finishDelete(id);
+      _addLog('同期除外と他端末のコピーを確認し、この端末の音声を削除しました: $id');
+    }
   }
 
   /// 共有保存状態（全端末の最新操作。spec §8.1-1）。
@@ -280,7 +360,13 @@ class AppState extends ChangeNotifier {
   bool isManualPending(String videoId) =>
       _fetchState?.manualPending.contains(videoId) ?? false;
 
-  Future<String> toggleSaved(Track track) async {
+  bool isDeletePending(String videoId) =>
+      !_isKeeper && _fetchState?.pendingDeletes.containsKey(videoId) == true;
+
+  Future<String> toggleSaved(Track track) =>
+      withFileLock(_configStore.file, () => _toggleSaved(track));
+
+  Future<String> _toggleSaved(Track track) async {
     final repository = _repository;
     if (repository == null) {
       throw SyncException('同期フォルダが設定されていません');
@@ -291,28 +377,24 @@ class AppState extends ChangeNotifier {
       if (!_isKeeper) {
         await _fetchState?.addFetchTarget(track.videoId);
       }
-      await refresh(silent: true);
+      await _refresh(silent: true);
       return hasLocalAudio(track.videoId)
           ? '保存しました'
           : '保存しました。Syncthingの同期を待っています';
     }
     if (!_isKeeper) {
       final hadAudio = hasLocalAudio(track.videoId);
-      await _fetchState?.removeFetchTarget(track.videoId);
-      if (hadAudio) {
-        // 除外の反映を確認してからローカルコピーを削除する（spec §8.4-3）。
-        await _fetchState?.scheduleDelete(track.videoId);
-      }
-      await refresh(silent: true);
-      return hadAudio
-          ? '保存を外しました。音声の削除は除外の反映を確認してから行います'
-          : '保存を外しました';
+      await _refresh(silent: true);
+      return hadAudio ? '保存を外しました。同期除外と他端末のコピーを確認するまで音声を残します' : '保存を外しました';
     }
-    await refresh(silent: true);
+    await _refresh(silent: true);
     return '保存を外しました（音声マスターのため音声ファイルは保持します）';
   }
 
-  Future<String> saveTrack(Track track) async {
+  Future<String> saveTrack(Track track) =>
+      withFileLock(_configStore.file, () => _saveTrack(track));
+
+  Future<String> _saveTrack(Track track) async {
     final repository = _repository;
     if (repository == null) {
       throw SyncException('同期フォルダが設定されていません');
@@ -322,7 +404,7 @@ class AppState extends ChangeNotifier {
       if (!_isKeeper) {
         await _fetchState?.addFetchTarget(track.videoId);
       }
-      await refresh(silent: true);
+      await _refresh(silent: true);
     }
     return hasLocalAudio(track.videoId)
         ? '保存済みです'
@@ -330,7 +412,10 @@ class AppState extends ChangeNotifier {
   }
 
   /// 手動取得待ちの曲をこの端末で取得する（共有保存意思は変えない。spec §8.3）。
-  Future<String> fetchPendingTrack(Track track) async {
+  Future<String> fetchPendingTrack(Track track) =>
+      withFileLock(_configStore.file, () => _fetchPendingTrack(track));
+
+  Future<String> _fetchPendingTrack(Track track) async {
     final repository = _repository;
     if (repository == null) {
       throw SyncException('同期フォルダが設定されていません');
@@ -339,7 +424,7 @@ class AppState extends ChangeNotifier {
       return 'PCでは保存済み曲の音声は同期で自動的に届きます';
     }
     await _fetchState?.addFetchTarget(track.videoId);
-    await refresh(silent: true);
+    await _refresh(silent: true);
     return hasLocalAudio(track.videoId)
         ? 'すでに音声があります'
         : 'この端末での取得を待っています（Syncthingの同期中）';
@@ -530,54 +615,55 @@ class AppState extends ChangeNotifier {
     return playlist;
   }
 
-  Future<Playlist> renamePlaylist(Playlist playlist, String name) async {
-    final repository = _repository;
-    if (repository == null) {
-      throw SyncException('同期フォルダが設定されていません');
-    }
-    final updated = await repository.updatePlaylist(playlist, name: name);
-    await refresh(silent: true);
-    return updated;
-  }
-
-  Future<void> deletePlaylist(Playlist playlist) async {
-    final repository = _repository;
-    if (repository == null) {
-      throw SyncException('同期フォルダが設定されていません');
-    }
-    await repository.deletePlaylist(playlist.playlistId);
-    await refresh(silent: true);
-  }
-
-  Future<void> addTrackToPlaylist(Playlist playlist, String videoId) async {
-    final repository = _repository;
-    if (repository == null) {
-      throw SyncException('同期フォルダが設定されていません');
-    }
-    if (playlist.trackIds.contains(videoId)) {
-      return;
-    }
-    await repository.updatePlaylist(
-      playlist,
-      trackIds: [...playlist.trackIds, videoId],
-    );
-    await refresh(silent: true);
-  }
-
-  Future<void> removeTrackFromPlaylist(
-    Playlist playlist,
-    String videoId,
+  Future<T> _editPlaylist<T>(
+    Future<T> Function(SyncRepository repository) edit,
   ) async {
     final repository = _repository;
     if (repository == null) {
       throw SyncException('同期フォルダが設定されていません');
     }
-    await repository.updatePlaylist(
-      playlist,
-      trackIds:
-          playlist.trackIds.where((id) => id != videoId).toList(),
-    );
-    await refresh(silent: true);
+    try {
+      return await edit(repository);
+    } finally {
+      // 競合して編集を中止した場合も、次の操作には最新の内容を使う。
+      await refresh(silent: true);
+    }
+  }
+
+  Future<Playlist> renamePlaylist(Playlist playlist, String name) =>
+      _editPlaylist((repo) => repo.updatePlaylist(playlist, name: name));
+
+  Future<void> deletePlaylist(Playlist playlist) => _editPlaylist(
+    (repo) => repo.deletePlaylist(playlist.playlistId, expected: playlist),
+  );
+
+  Future<int> addTrackToPlaylist(Playlist playlist, String videoId) =>
+      addTracksToPlaylist(playlist, [videoId]);
+
+  Future<int> addTracksToPlaylist(
+    Playlist playlist,
+    Iterable<String> videoIds,
+  ) {
+    return _editPlaylist((repo) async {
+      final additions = videoIds.toSet();
+      await repo.updatePlaylist(
+        playlist,
+        editTracks: (ids) {
+          additions.removeAll(ids);
+          ids.addAll(additions);
+        },
+      );
+      return additions.length;
+    });
+  }
+
+  Future<void> removeTrackFromPlaylist(Playlist playlist, String videoId) {
+    return _editPlaylist((repo) async {
+      await repo.updatePlaylist(
+        playlist,
+        editTracks: (ids) => ids.remove(videoId),
+      );
+    });
   }
 
   Future<void> reorderPlaylist(
@@ -585,22 +671,32 @@ class AppState extends ChangeNotifier {
     int oldIndex,
     int newIndex,
   ) async {
-    final repository = _repository;
-    if (repository == null) {
-      throw SyncException('同期フォルダが設定されていません');
-    }
-    final ids = List<String>.from(playlist.trackIds);
+    final ids = playlist.trackIds;
     if (oldIndex < 0 || oldIndex >= ids.length) {
       return;
     }
-    var target = newIndex;
-    if (target > oldIndex) {
-      target -= 1;
+    final target = (newIndex > oldIndex ? newIndex - 1 : newIndex).clamp(
+      0,
+      ids.length - 1,
+    );
+    if (target == oldIndex) {
+      return;
     }
-    final moved = ids.removeAt(oldIndex);
-    ids.insert(target.clamp(0, ids.length), moved);
-    await repository.updatePlaylist(playlist, trackIds: ids);
-    await refresh(silent: true);
+    // 同期による曲の増減で行番号が変わっても、移動する曲と移動先を取り違えない。
+    final moved = ids[oldIndex];
+    final anchor = ids[target];
+    await _editPlaylist((repo) async {
+      await repo.updatePlaylist(
+        playlist,
+        editTracks: (latest) {
+          if (!latest.remove(moved) || !latest.contains(anchor)) {
+            throw SyncException('曲が削除されたため、曲順の変更を中止しました');
+          }
+          final index = latest.indexOf(anchor);
+          latest.insert(target > oldIndex ? index + 1 : index, moved);
+        },
+      );
+    });
   }
 
   Future<void> _initSharing() async {

@@ -1,3 +1,5 @@
+import '../core/time.dart';
+import '../core/youtube_url.dart';
 import 'save_op.dart';
 
 /// state/`<device_id>`.json（spec §4.3）。
@@ -23,6 +25,39 @@ class DeviceState {
   final String updatedAt;
   final Map<String, dynamic> extra;
 
+  /// 不完全な履歴から古い取消を採用したり、欠けた履歴を書き戻したりしない。
+  static bool isWellFormed(Map<String, dynamic> json) {
+    bool nonEmpty(Object? value) => value is String && value.trim().isNotEmpty;
+    bool timestamp(Object? value) => parseIso8601(value)?.isUtc == true;
+    if (!nonEmpty(json['device_id']) ||
+        !nonEmpty(json['device_name']) ||
+        !timestamp(json['updated_at']) ||
+        json['app'] is! String? ||
+        json['app_version'] is! String?) {
+      return false;
+    }
+    if (!json.containsKey('operations')) {
+      final legacy = json['saved_tracks'];
+      return legacy is List &&
+          legacy.every((id) => id is String && isValidVideoId(id));
+    }
+    final ops = json['operations'];
+    if (ops is! List) return false;
+    final ids = <String>{};
+    for (final op in ops) {
+      if (op is! Map<String, dynamic> ||
+          !nonEmpty(op['op_id']) ||
+          !ids.add(op['op_id'] as String) ||
+          op['track_id'] is! String ||
+          !isValidVideoId(op['track_id'] as String) ||
+          op['saved'] is! bool ||
+          !timestamp(op['updated_at'])) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   factory DeviceState.fromJson(Map<String, dynamic> json) {
     final updatedAt = (json['updated_at'] ?? '').toString();
     final operations = <SaveOp>[];
@@ -37,7 +72,7 @@ class DeviceState {
         }
       }
     }
-    if (operations.isEmpty) {
+    if (operationsWasMigrated(json)) {
       // 旧形式からの移行読み替え（spec §8.5）。
       final rawSaved = json['saved_tracks'];
       if (rawSaved is List) {

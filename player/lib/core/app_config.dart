@@ -13,6 +13,7 @@ class AppConfig {
     required this.deviceId,
     required this.deviceName,
     this.ytdlpPath,
+    this.syncthingApiKey,
     this.pollIntervalSec = 5,
   });
 
@@ -23,6 +24,9 @@ class AppConfig {
   /// Desktop only. Path to a yt-dlp executable used for in-app search.
   /// Downloading is always delegated to the PC helper / Android engine.
   final String? ytdlpPath;
+
+  /// 端末内の Syncthing に同期除外を問い合わせるときだけ使う。
+  final String? syncthingApiKey;
 
   final int pollIntervalSec;
 
@@ -37,6 +41,7 @@ class AppConfig {
       syncFolder: (json['sync_folder'] ?? '').toString(),
       deviceId: (json['device_id'] ?? '').toString(),
       deviceName: (json['device_name'] ?? '').toString(),
+      syncthingApiKey: (json['syncthing_api_key'] as String?)?.trim(),
       ytdlpPath:
           rawYtdlpPath == null || rawYtdlpPath.isEmpty ? null : rawYtdlpPath,
       pollIntervalSec: _asInt(json['poll_interval_sec']) ?? 5,
@@ -44,12 +49,14 @@ class AppConfig {
   }
 
   Map<String, dynamic> toJson() => {
-        'sync_folder': syncFolder,
-        'device_id': deviceId,
-        'device_name': deviceName,
-        'ytdlp_path': ytdlpPath,
-        'poll_interval_sec': pollIntervalSec,
-      };
+    'sync_folder': syncFolder,
+    'device_id': deviceId,
+    'device_name': deviceName,
+    if (syncthingApiKey?.isNotEmpty == true)
+      'syncthing_api_key': syncthingApiKey,
+    'ytdlp_path': ytdlpPath,
+    'poll_interval_sec': pollIntervalSec,
+  };
 
   AppConfig copyWith({
     String? syncFolder,
@@ -63,6 +70,7 @@ class AppConfig {
       syncFolder: syncFolder ?? this.syncFolder,
       deviceId: deviceId ?? this.deviceId,
       deviceName: deviceName ?? this.deviceName,
+      syncthingApiKey: syncthingApiKey,
       ytdlpPath: clearYtdlpPath ? null : (ytdlpPath ?? this.ytdlpPath),
       pollIntervalSec: pollIntervalSec ?? this.pollIntervalSec,
     );

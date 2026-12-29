@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:path/path.dart' as p;
 
 import '../core/app_config.dart';
@@ -22,6 +23,7 @@ class LibrarySnapshot {
     required this.tracks,
     required this.playlists,
     required this.states,
+    required this.historyComplete,
     required this.sharedSaved,
     required this.opIds,
     required this.localAudioIds,
@@ -32,6 +34,7 @@ class LibrarySnapshot {
   final List<Track> tracks;
   final List<Playlist> playlists;
   final List<DeviceState> states;
+  final bool historyComplete;
 
   /// 曲ごとの共有保存状態（全端末の最新操作。spec §8.1-1）。
   /// 値が true の曲のみ「保存済み」として表示する。
@@ -138,7 +141,8 @@ class SyncRepository {
         continue;
       }
       final playlist = Playlist.fromJson(json);
-      if (!playlist.isValid) {
+      if (!playlist.isValid ||
+          p.basename(file.path) != '${playlist.playlistId}.json') {
         warnings.add(
           'playlists/${p.basename(file.path)} が仕様形式ではないため無視しました',
         );
@@ -148,26 +152,8 @@ class SyncRepository {
     }
     playlists.sort((a, b) => a.name.compareTo(b.name));
 
-    final states = <DeviceState>[];
-    for (final file in await _jsonFiles(stateDir)) {
-      final json = tryReadJsonObject(file);
-      if (json == null) {
-        warnings.add('state/${p.basename(file.path)} を読み取れないため無視しました');
-        continue;
-      }
-      final state = DeviceState.fromJson(json);
-      if (state.deviceId.isEmpty || state.deviceName.isEmpty) {
-        warnings.add('state/${p.basename(file.path)} が仕様形式ではないため無視しました');
-        continue;
-      }
-      states.add(state);
-    }
-
-    final ownState = await readOwnState(createIfMissing: true);
-    final ownFromDisk = states.where((s) => s.deviceId == config.deviceId);
-    if (ownFromDisk.isEmpty) {
-      states.add(ownState);
-    }
+    final history = await readHistory(warnings, createOwn: true);
+    final states = history.states;
 
     final localAudioIds = <String>{};
     for (final track in tracks) {
@@ -180,15 +166,39 @@ class SyncRepository {
       tracks: tracks,
       playlists: playlists,
       states: states,
+      historyComplete: history.complete,
       sharedSaved: sharedSavedState(states),
       opIds: {
         for (final state in states)
           for (final op in state.operations) op.opId,
       },
       localAudioIds: localAudioIds,
-      ownState: ownState,
+      ownState: states.first,
       warnings: warnings,
     );
+  }
+
+  /// 自端末の履歴は常に先頭。削除直前の確認では欠けたファイルを作成しない。
+  Future<({List<DeviceState> states, bool complete})> readHistory(
+    List<String> warnings, {
+    bool createOwn = false,
+  }) async {
+    final states = [await readOwnState(createIfMissing: createOwn)];
+    var complete = true;
+    for (final file in await _jsonFiles(stateDir)) {
+      final id = p.basenameWithoutExtension(file.path);
+      if (id == config.deviceId) continue;
+      final json = tryReadJsonObject(file);
+      if (json == null ||
+          json['device_id'] != id ||
+          !DeviceState.isWellFormed(json)) {
+        complete = false;
+        warnings.add('state/$id.json を確認できないため、音声の削除を保留しました');
+        continue;
+      }
+      states.add(DeviceState.fromJson(json));
+    }
+    return (states: states, complete: complete);
   }
 
   /// 曲ごとに全端末の最新操作を集め、共有保存状態を返す（spec §4.3/§8.1）。
@@ -228,10 +238,20 @@ class SyncRepository {
     return files;
   }
 
-  Future<DeviceState> readOwnState({bool createIfMissing = false}) async {
+  Future<DeviceState> readOwnState({bool createIfMissing = false}) =>
+      withFileLock(
+        ownStateFile(),
+        () => _readOwnState(createIfMissing: createIfMissing),
+      );
+
+  // 初回作成と旧形式の移行も、保存操作と同じロックの中で行います。
+  Future<DeviceState> _readOwnState({required bool createIfMissing}) async {
     await ensureStructure();
     final file = ownStateFile();
-    if (!await file.exists()) {
+    final String contents;
+    try {
+      contents = await file.readAsString();
+    } on PathNotFoundException {
       if (!createIfMissing) {
         throw SyncException(
           'state/${config.deviceId}.json が見つかりません。設定を確認してください',
@@ -245,12 +265,12 @@ class SyncRepository {
         appVersion: kAppVersion,
         updatedAt: isoNow(),
       );
-      await writeOwnState(state);
+      await _writeOwnState(state);
       return state;
     }
-    final json = tryReadJsonObject(file);
-    if (json == null) {
-      throw SyncException('state/${p.basename(file.path)} を読み取れません');
+    final json = decodeJsonObject(contents, file.path);
+    if (!DeviceState.isWellFormed(json)) {
+      throw SyncException('state/${p.basename(file.path)} の保存履歴が不正です');
     }
     final legacy = DeviceState.operationsWasMigrated(json);
     final state = DeviceState.fromJson(json);
@@ -271,19 +291,19 @@ class SyncRepository {
     if (legacy) {
       // 旧形式（saved_tracks）を読み替えた場合、次の書き込みタイミングで
       // operations 形式へ移行する（spec §8.5）。
-      await writeOwnState(normalized);
+      await _writeOwnState(normalized);
     }
     return normalized;
   }
 
-  Future<void> writeOwnState(DeviceState state) async {
+  Future<void> _writeOwnState(DeviceState state) async {
     final data = DeviceState(
       deviceId: config.deviceId,
       deviceName: config.deviceName,
       operations: state.operations,
       app: kAppName,
       appVersion: kAppVersion,
-      updatedAt: isoNow(),
+      updatedAt: DateTime.now().toUtc().toIso8601String(),
       extra: state.extra,
     );
     await atomicWriteString(ownStateFile(), encodeJson(data.toJson()));
@@ -305,21 +325,24 @@ class SyncRepository {
 
   /// 保存・取消の操作を自分の state へ追記する（spec §8.2/§8.4）。
   /// 音声の取得・削除は行わない（呼び出し側で §8.3/§8.4 の手順を扱う）。
-  Future<DeviceState> setSaved(String videoId, bool saved) async {
+  Future<DeviceState> setSaved(String videoId, bool saved) =>
+      withFileLock(ownStateFile(), () => _appendSaveOp(videoId, saved));
+
+  Future<DeviceState> _appendSaveOp(String videoId, bool saved) async {
     if (!isValidVideoId(videoId)) {
       throw SyncException('video_id が不正です: $videoId');
     }
-    final own = await readOwnState(createIfMissing: true);
+    final own = await _readOwnState(createIfMissing: true);
     final op = SaveOp(
       opId: generateOpId([
         for (final existing in own.operations) existing.opId,
       ]),
       trackId: videoId,
       saved: saved,
-      updatedAt: isoNow(),
+      updatedAt: DateTime.now().toUtc().toIso8601String(),
     );
     final updated = own.copyWith(operations: [...own.operations, op]);
-    await writeOwnState(updated);
+    await _writeOwnState(updated);
     return updated;
   }
 
@@ -347,7 +370,21 @@ class SyncRepository {
       isKeeper: isKeeper,
       fetchVideoIds: fetchSet,
     );
-    await atomicWriteString(stignoreFile, text);
+    await atomicWriteString(
+      stignoreFile,
+      text,
+      beforeReplace: () {
+        final current = stignoreFile.existsSync()
+            ? stignoreFile.readAsStringSync()
+            : null;
+        if (current != existing) {
+          throw SyncException('.stignore が変更されたため、次の再読込で更新します');
+        }
+      },
+    );
+    if (await stignoreFile.readAsString() != text) {
+      throw SyncException('.stignore の更新を確認できませんでした');
+    }
   }
 
   Future<EnqueueResult> enqueueTrack(String rawUrl) async {
@@ -497,45 +534,105 @@ class SyncRepository {
       updatedAt: now,
       updatedBy: config.deviceName,
     );
-    await _writePlaylist(playlist);
+    final file = playlistFile(playlistId);
+    await atomicWriteString(file, encodeJson(playlist.toJson()));
     return playlist;
   }
 
+  // 表示中に同期された変更を残すため、曲の追加・削除・移動は最新の曲順に適用する。
   Future<Playlist> updatePlaylist(
     Playlist playlist, {
     String? name,
     String? description,
     bool clearDescription = false,
     List<String>? trackIds,
-  }) async {
-    final nextName = (name ?? playlist.name).trim();
-    if (nextName.isEmpty) {
-      throw SyncException('プレイリスト名を入力してください');
+    void Function(List<String> ids)? editTracks,
+  }) {
+    assert(trackIds == null || editTracks == null);
+    final file = playlistFile(playlist.playlistId);
+    return withFileLock(file, () async {
+      final latest = _readPlaylistForEdit(playlist.playlistId);
+      final nextName = name?.trim() ?? latest.name;
+      if (nextName.isEmpty) {
+        throw SyncException('プレイリスト名を入力してください');
+      }
+      final nextDescription = description == null && !clearDescription
+          ? latest.description
+          : _emptyToNull(clearDescription ? null : description);
+      final ids = List.of(trackIds ?? latest.trackIds);
+      editTracks?.call(ids);
+      final nextIds = _unique(ids);
+      final nameChanged = nextName != latest.name;
+      final descriptionChanged = nextDescription != latest.description;
+      final tracksChanged = !listEquals(nextIds, latest.trackIds);
+      if (latest.createdAt != playlist.createdAt ||
+          latest.createdBy != playlist.createdBy ||
+          (nameChanged && latest.name != playlist.name) ||
+          (descriptionChanged && latest.description != playlist.description) ||
+          (trackIds != null &&
+              tracksChanged &&
+              !listEquals(playlist.trackIds, latest.trackIds))) {
+        throw _playlistChanged();
+      }
+      if (!nameChanged && !descriptionChanged && !tracksChanged) {
+        return latest;
+      }
+      final updated = latest.copyWith(
+        name: nextName,
+        description: nextDescription,
+        clearDescription: nextDescription == null,
+        trackIds: nextIds,
+        updatedAt: isoNow(),
+        updatedBy: config.deviceName,
+      );
+      await atomicWriteString(
+        file,
+        encodeJson(updated.toJson()),
+        beforeReplace: () => _checkPlaylistUnchanged(latest),
+      );
+      return updated;
+    });
+  }
+
+  Future<void> deletePlaylist(String playlistId, {Playlist? expected}) {
+    final file = playlistFile(playlistId);
+    return withFileLock(file, () async {
+      if (expected != null) {
+        if (expected.playlistId != playlistId) {
+          throw _playlistChanged();
+        }
+        _checkPlaylistUnchanged(expected);
+      }
+      file.deleteSync();
+    });
+  }
+
+  Playlist _readPlaylistForEdit(String playlistId) {
+    final json = tryReadJsonObject(playlistFile(playlistId));
+    if (json == null) {
+      throw SyncException('プレイリストを読み込めないため、操作を中止しました');
     }
-    final updated = playlist.copyWith(
-      name: nextName,
-      description: clearDescription
-          ? null
-          : _emptyToNull(description ?? playlist.description),
-      trackIds: _unique(trackIds ?? playlist.trackIds),
-      updatedAt: isoNow(),
-      updatedBy: config.deviceName,
-    );
-    await _writePlaylist(updated);
-    return updated;
+    final latest = Playlist.fromJson(json);
+    final ids = json['track_ids'];
+    if (!latest.isValid ||
+        latest.playlistId != playlistId ||
+        ids is! List ||
+        ids.length != latest.trackIds.length) {
+      throw SyncException('プレイリストの形式が不正なため、操作を中止しました');
+    }
+    return latest;
   }
 
-  Future<void> deletePlaylist(String playlistId) async {
-    await deleteIfExists(playlistFile(playlistId));
+  // updated_at の精度は秒単位のため、同じ秒の編集も含めて内容を比較する。
+  void _checkPlaylistUnchanged(Playlist expected) {
+    final latest = _readPlaylistForEdit(expected.playlistId);
+    if (encodeJson(latest.toJson()) != encodeJson(expected.toJson())) {
+      throw _playlistChanged();
+    }
   }
 
-  Future<void> _writePlaylist(Playlist playlist) async {
-    await playlistsDir.create(recursive: true);
-    await atomicWriteString(
-      playlistFile(playlist.playlistId),
-      encodeJson(playlist.toJson()),
-    );
-  }
+  SyncException _playlistChanged() =>
+      SyncException('プレイリストが更新されました。内容を確認してもう一度操作してください');
 
   Future<bool> audioExists(String videoId) => audioFile(videoId).exists();
 

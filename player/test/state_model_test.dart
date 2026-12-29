@@ -152,11 +152,11 @@ void main() {
     await store.removeFetchTarget(video);
     await store.scheduleDelete(video);
     expect(store.fetchTargets, isEmpty);
-    expect(await store.takeDueDeletes(), isEmpty,
-        reason: '猶予内は削除対象にならない');
+    expect(store.dueDeletes(), isEmpty, reason: '猶予内は削除対象にならない');
 
-    await Future<void>.delayed(const Duration(seconds: 3));
-    expect(await store.takeDueDeletes(), [video]);
+    final later = DateTime.now().add(const Duration(seconds: 3));
+    expect(store.dueDeletes(now: later), [video]);
+    expect(store.dueDeletes(now: later), [video]);
     expect(store.fetchTargets, isEmpty);
 
     // 再起動（再load）しても取得対象は失われない。
@@ -165,6 +165,9 @@ void main() {
       deleteGrace: const Duration(seconds: 2),
     );
     await reopened.load();
+    expect(reopened.dueDeletes(now: later), [video]);
+    await reopened.finishDelete(video);
+    expect(reopened.dueDeletes(now: later), isEmpty);
     expect(reopened.fetchTargets, isEmpty);
     expect(reopened.manualPending, {'bbbbbbbbbb1'});
   });
