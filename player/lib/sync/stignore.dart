@@ -73,19 +73,19 @@ bool stignoreMatchesFetchIds(
   required bool isKeeper,
   required Set<String> fetchIds,
 }) {
-  if (text == null) {
+  if (text == null) return false;
+  final block = renderManagedBlock(isKeeper: isKeeper, fetchVideoIds: fetchIds);
+  return text == replaceManagedBlock(text, block);
+}
+
+/// 管理ブロックよりも先に手書きの規則があれば、除外を断定しない。
+bool excludesAudio(String text, String videoId, Set<String> fetchIds) {
+  if (fetchIds.contains(videoId) ||
+      !stignoreMatchesFetchIds(text, isKeeper: false, fetchIds: fetchIds)) {
     return false;
   }
-  if (!text.contains(kManagedBeginMarker) ||
-      !text.contains(kManagedEndMarker)) {
-    return false;
-  }
-  if (isKeeper) {
-    // 保管役のブロックに例外行・音声除外が残っていないこと。
-    final parsed = parseManagedBlockSavedIds(text);
-    return parsed.isEmpty && !RegExp(r'^/audio/\*\*$', multiLine: true)
-        .hasMatch(text);
-  }
-  final current = parseManagedBlockSavedIds(text);
-  return current.length == fetchIds.length && current.containsAll(fetchIds);
+  final prefix = text.substring(0, text.indexOf(kManagedBeginMarker));
+  return prefix
+      .split('\n')
+      .every((line) => line.trim().isEmpty || line.trimLeft().startsWith('//'));
 }

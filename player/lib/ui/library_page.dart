@@ -260,9 +260,12 @@ class _LibraryPageState extends State<LibraryPage> {
       return;
     }
     try {
-      await state.addTrackToPlaylist(selected, track.videoId);
+      final added = await state.addTrackToPlaylist(selected, track.videoId);
       if (context.mounted) {
-        showMessage(context, '「${selected.name}」に追加しました');
+        final name =
+            state.snapshot?.playlistsById[selected.playlistId]?.name ??
+            selected.name;
+        showMessage(context, added == 0 ? 'すでに追加されています' : '「$name」に追加しました');
       }
     } on Object catch (error) {
       if (context.mounted) {
@@ -349,7 +352,9 @@ class _TrackTile extends StatelessWidget {
     final String statusLabel;
     final Color statusColor;
     if (!saved) {
-      statusLabel = '未保存';
+      statusLabel = state.isDeletePending(track.videoId) && hasAudio
+          ? '未保存・この端末の音声は削除を保留中'
+          : '未保存';
       statusColor = Theme.of(context).colorScheme.outline;
     } else if (hasAudio) {
       statusLabel = '保存済み・この端末で再生可能';

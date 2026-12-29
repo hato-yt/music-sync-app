@@ -1,7 +1,11 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:path/path.dart' as p;
+
 import 'exceptions.dart';
+import 'time.dart';
 
 const JsonEncoder _encoder = JsonEncoder.withIndent('  ');
 
@@ -36,58 +40,74 @@ Map<String, dynamic>? tryReadJsonObject(File file) {
   }
 }
 
-/// Atomic write following spec §7.1: write `<name>.tmp`, then rename.
-///
-/// The temporary file is inside the same directory so the rename stays on one
-/// filesystem. `.tmp` is excluded by the managed .stignore block.
-Future<void> atomicWriteBytes(File destination, List<int> bytes) async {
-  await destination.parent.create(recursive: true);
-  final temporary = File('${destination.path}.tmp');
+final _fileLocks = <String, Future<void>>{};
+
+/// 同じ isolate 内で、同じファイルの読み込みから書き戻しまでを直列化します。
+/// action 内から同じパスに対して再度呼び出すと待ち続けます。
+Future<T> withFileLock<T>(File file, Future<T> Function() action) async {
+  final path = p.normalize(file.absolute.path);
+  final key = Platform.isWindows ? path.toLowerCase() : path;
+  final previous = _fileLocks[key];
+  final done = Completer<void>();
+  _fileLocks[key] = done.future;
   try {
-    await temporary.writeAsBytes(bytes, flush: true);
-    await _replace(temporary, destination);
-  } on Object {
-    try {
-      if (await temporary.exists()) {
-        await temporary.delete();
-      }
-    } on Object {
-      // Ignore cleanup failures; the next write will overwrite the temp file.
+    if (previous != null) {
+      await previous;
     }
-    rethrow;
+    return await action();
+  } finally {
+    if (identical(_fileLocks[key], done.future)) {
+      _fileLocks.remove(key);
+    }
+    done.complete();
   }
 }
 
-Future<void> atomicWriteString(File destination, String contents) =>
-    atomicWriteBytes(destination, utf8.encode(contents));
+Future<void> atomicWriteBytes(File destination, List<int> bytes) =>
+    _atomicReplace(destination, (tmp) => tmp.writeAsBytes(bytes, flush: true));
 
-Future<void> _replace(File source, File destination) async {
-  try {
-    await source.rename(destination.path);
-  } on FileSystemException {
-    // Some Windows filesystems refuse rename-over-existing.
-    if (await destination.exists()) {
-      await destination.delete();
-    }
-    await source.rename(destination.path);
-  }
-}
+Future<void> atomicWriteString(
+  File destination,
+  String contents, {
+  void Function()? beforeReplace,
+}) => _atomicReplace(
+  destination,
+  (tmp) => tmp.writeAsString(contents, encoding: utf8, flush: true),
+  beforeReplace: beforeReplace,
+);
 
-/// Copies a (potentially large) file atomically: copy to .tmp, then rename.
-Future<void> atomicCopyFile(File source, File destination) async {
+Future<void> atomicCopyFile(File source, File destination) =>
+    _atomicReplace(destination, (tmp) => source.copy(tmp.path));
+
+/// 一時ファイルは書き込みごとに分け、置換できなければ元のファイルを残します。
+Future<void> _atomicReplace(
+  File destination,
+  Future<File> Function(File) write, {
+  void Function()? beforeReplace,
+}) async {
   await destination.parent.create(recursive: true);
-  final temporary = File('${destination.path}.tmp');
+  final temporary = File('${destination.path}.${randomHex(16)}.tmp');
+  await temporary.create(exclusive: true);
   try {
-    await source.copy(temporary.path);
-    await _replace(temporary, destination);
-  } on Object {
-    try {
-      if (await temporary.exists()) {
-        await temporary.delete();
+    await write(temporary);
+    // 検査と置換の間に同じ isolate の別の書き込みを挟まない。
+    // Windows で同期ソフトなどが一時的に開いている場合も、元を消さず再確認する。
+    for (var attempt = 0; ; attempt++) {
+      beforeReplace?.call();
+      try {
+        temporary.renameSync(destination.path);
+        break;
+      } on FileSystemException catch (error) {
+        if (!Platform.isWindows ||
+            attempt >= 4 ||
+            !const {5, 32, 33}.contains(error.osError?.errorCode)) {
+          rethrow;
+        }
+        await Future<void>.delayed(Duration(milliseconds: 10 << attempt));
       }
-    } on Object {
-      // Ignore cleanup failures.
     }
+  } on Object {
+    await deleteIfExists(temporary);
     rethrow;
   }
 }

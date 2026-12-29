@@ -31,7 +31,7 @@ class SaveOp {
     return SaveOp(
       opId: (json['op_id'] ?? '').toString(),
       trackId: (json['track_id'] ?? '').toString(),
-      saved: json['saved'] == true,
+      saved: json['saved'] as bool,
       updatedAt: (json['updated_at'] ?? '').toString(),
       extra: extra,
     );

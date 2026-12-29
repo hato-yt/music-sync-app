@@ -29,6 +29,7 @@ class _SettingsPageState extends State<SettingsPage> {
   late final TextEditingController _deviceId;
   late final TextEditingController _deviceName;
   late final TextEditingController _ytdlpPath;
+  late final TextEditingController _syncthingApiKey;
   late final TextEditingController _pollInterval;
   bool _saving = false;
   bool _updatingYtdlp = false;
@@ -41,8 +42,12 @@ class _SettingsPageState extends State<SettingsPage> {
     _deviceId = TextEditingController(text: config?.deviceId ?? '');
     _deviceName = TextEditingController(text: config?.deviceName ?? '');
     _ytdlpPath = TextEditingController(text: config?.ytdlpPath ?? '');
-    _pollInterval =
-        TextEditingController(text: (config?.pollIntervalSec ?? 5).toString());
+    _syncthingApiKey = TextEditingController(
+      text: config?.syncthingApiKey ?? '',
+    );
+    _pollInterval = TextEditingController(
+      text: (config?.pollIntervalSec ?? 5).toString(),
+    );
   }
 
   @override
@@ -51,6 +56,7 @@ class _SettingsPageState extends State<SettingsPage> {
     _deviceId.dispose();
     _deviceName.dispose();
     _ytdlpPath.dispose();
+    _syncthingApiKey.dispose();
     _pollInterval.dispose();
     super.dispose();
   }
@@ -102,6 +108,7 @@ class _SettingsPageState extends State<SettingsPage> {
         syncFolder: _folder.text.trim(),
         deviceId: _deviceId.text.trim(),
         deviceName: _deviceName.text.trim(),
+        syncthingApiKey: _syncthingApiKey.text.trim(),
         ytdlpPath: _ytdlpPath.text.trim().isEmpty
             ? null
             : _ytdlpPath.text.trim(),
@@ -285,7 +292,21 @@ class _SettingsPageState extends State<SettingsPage> {
                       return null;
                     },
                   ),
-                  if (!Platform.isAndroid) ...[
+                  if (Platform.isAndroid) ...[
+                    const SizedBox(height: 12),
+                    TextFormField(
+                      controller: _syncthingApiKey,
+                      obscureText: true,
+                      autocorrect: false,
+                      enableSuggestions: false,
+                      decoration: const InputDecoration(
+                        labelText: 'この端末のSyncthing APIキー（任意）',
+                        helperText: '未設定の場合、保存を外しても端末に音声を残します',
+                        helperMaxLines: 2,
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                  ] else ...[
                     const SizedBox(height: 12),
                     TextFormField(
                       controller: _ytdlpPath,

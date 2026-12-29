@@ -78,6 +78,7 @@ class Playlist {
   Playlist copyWith({
     String? name,
     String? description,
+    bool clearDescription = false,
     String? sourceUrl,
     List<String>? trackIds,
     String? updatedAt,
@@ -86,7 +87,7 @@ class Playlist {
     return Playlist(
       playlistId: playlistId,
       name: name ?? this.name,
-      description: description ?? this.description,
+      description: clearDescription ? null : description ?? this.description,
       sourceUrl: sourceUrl ?? this.sourceUrl,
       trackIds: trackIds ?? List<String>.from(this.trackIds),
       createdBy: createdBy,
