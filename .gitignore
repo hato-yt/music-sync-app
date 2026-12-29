@@ -10,6 +10,14 @@ config.yml
 !config.example.yaml
 !config.example.yml
 
+# Private keys, cookies and credentials
+*.pem
+*.key
+*.p12
+*.pfx
+cookies*.txt
+*.session
+
 # Downloaded audio and personal sync data
 *.m4a
 *.mp3
@@ -24,6 +32,8 @@ config.yml
 .stignore
 .stfolder/
 .stversions/
+*.sync-conflict-*
+stignore-backup*
 
 # Python
 __pycache__/
@@ -36,6 +46,7 @@ build/
 
 # Flutter / Dart / Android
 .dart_tool/
+.flutter-plugins-dependencies
 .packages
 .pub-cache/
 .pub/
@@ -53,6 +64,7 @@ player/android/key.properties
 *.exe
 /release/
 /releases/
+/apk-output/
 
 # Node / extension tooling
 node_modules/
